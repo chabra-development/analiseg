@@ -1,0 +1,391 @@
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>AnaliSEG - Análise Técnica de Agentes Químicos</title>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react/18.2.0/umd/react.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/react-dom/18.2.0/umd/react-dom.production.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/babel-standalone/7.23.9/babel.min.js"></script>
+<style>
+*{margin:0;padding:0;box-sizing:border-box}
+body{font-family:system-ui,-apple-system,sans-serif}
+</style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const {useState,useRef,useEffect}=React;
+
+const ADMIN_PASS="Admin@2025";
+const SHEETS_URL="https://script.google.com/macros/s/AKfycbx9tpNtnom41Iz_EvN4gQcPKTFiB_ZfKIB1yyfr1Iig03mCl1zVlA3UkhFqumN_JtXfOw/exec";
+const P="#b45309",D="#92400e",BG="#fef9f0";
+const PROMPT=`Você é um Engenheiro de Segurança do Trabalho especialista em Higiene Ocupacional, Toxicologia ocupacional, GHS (ABNT NBR 14725), NR-01, NR-06, NR-09, NR-15, NR-16, ACGIH TLV, NIOSH REL, OSHA PEL, Fundacentro e Previdência Social (Lei 8.213/91 e Decreto 3.048/99).
+REGRAS: 1)TLV/REL/PEL=referência técnica. 2)NR-15 Anexo 13=QUALITATIVO sem limite numérico. 3)Não confundir insalubridade com aposentadoria especial. 4)GHS não implica NR-16. 5)Se não constar na NR-15 declarar e avaliar por analogia. 6)Considerar forma física, condições e uso na atividade.
+Estrutura OBRIGATÓRIA: 1.IDENTIFICAÇÃO DO AGENTE 2.CLASSIFICAÇÃO GHS 3.ANÁLISE DA FDS/FISPQ 4.VERIFICAÇÃO NA NR-15 5.COMPARAÇÃO COM AGENTES SEMELHANTES 6.LIMITES DE EXPOSIÇÃO OCUPACIONAL 7.AVALIAÇÃO DOS RISCOS OCUPACIONAIS 8.ANÁLISE DE INSALUBRIDADE 9.ANÁLISE DE PERICULOSIDADE(NR-16) 10.ANÁLISE PREVIDENCIÁRIA 11.CONCLUSÃO TÉCNICA FINAL 12.QUADRO RESUMO FINAL(tabela:Item|Resultado|Base Legal|Observação). Use ⚠️ onde necessário.`;
+const API_KEY=""; // Coloque sua API key aqui
+const sty=(ex={})=>({width:"100%",padding:"8px 10px",borderRadius:8,border:"1.5px solid #e7d5be",fontSize:13,background:"#fffaf4",boxSizing:"border-box",...ex});
+
+/* ====== SHEETS: SALVAR SILENCIOSO VIA FETCH (fora do sandbox funciona!) ====== */
+async function saveToSheets(payload){
+  const url=new URL(SHEETS_URL);
+  url.searchParams.set("action","save");
+  url.searchParams.set("id",payload.id||"");
+  url.searchParams.set("titulo",(payload.titulo||"").substring(0,200));
+  url.searchParams.set("usuario",(payload.usuario||"").substring(0,100));
+  url.searchParams.set("data",(payload.data||"").substring(0,50));
+  url.searchParams.set("fonte",(payload.fonte||"").substring(0,200));
+  url.searchParams.set("resultado",(payload.resultado||"").substring(0,7500));
+  const r=await fetch(url.toString());
+  return r;
+}
+
+async function loadFromSheets(){
+  const r=await fetch(SHEETS_URL+"?cb="+Date.now());
+  return await r.json();
+}
+
+async function deleteFromSheets(id){
+  const url=new URL(SHEETS_URL);
+  url.searchParams.set("action","delete");
+  url.searchParams.set("id",String(id));
+  return await fetch(url.toString());
+}
+
+async function deleteAllFromSheets(){
+  const url=new URL(SHEETS_URL);
+  url.searchParams.set("action","deleteAll");
+  return await fetch(url.toString());
+}
+
+/* ====== MARKDOWN ====== */
+function mdToHtml(text){
+  const lines=text.split("\n");let html="",tbl=false;
+  lines.forEach((line,i)=>{
+    if(/^\|/.test(line)){
+      if(/^[\|\s\-:]+$/.test(line))return;
+      if(!tbl){html+="<table>";tbl=true;}
+      const cells=line.split("|").filter(c=>c.trim());
+      const nxt=lines[i+1]||"";const isH=/^[\|\s\-:]+$/.test(nxt);
+      html+="<tr>"+cells.map(c=>isH?"<th>"+c.trim()+"</th>":"<td>"+c.replace(/\*\*/g,"").trim()+"</td>").join("")+"</tr>";return;
+    }
+    if(tbl){html+="</table>";tbl=false;}
+    if(/^#{1,3}\s/.test(line)||/^\*\*\d+[\.\s]/.test(line))html+="<h3>"+line.replace(/^#+\s|\*\*/g,"")+"</h3>";
+    else if(/^\*\*(.+)\*\*$/.test(line))html+='<p style="font-weight:700">'+line.replace(/\*\*/g,"")+"</p>";
+    else if(/^[•\-\*]\s/.test(line))html+="<li>"+line.replace(/^[•\-\*]\s/,"").replace(/\*\*(.+?)\*\*/g,"<b>$1</b>")+"</li>";
+    else if(line.trim())html+="<p>"+line.replace(/\*\*(.+?)\*\*/g,"<b>$1</b>")+"</p>";
+  });
+  if(tbl)html+="</table>";return html;
+}
+
+function makePdfHtml(title,user,date,text){
+  const body=mdToHtml(text);
+  return `<!DOCTYPE html><html><head><meta charset="utf-8"><title>AnaliSEG - ${title}</title>
+<style>@media print{@page{margin:15mm 12mm;size:A4}body{-webkit-print-color-adjust:exact;print-color-adjust:exact}}*{margin:0;padding:0;box-sizing:border-box}body{font-family:Arial,sans-serif;font-size:12px;color:#222;line-height:1.6;background:#fff}.hd{background:#92400e;color:#fff;padding:18px 24px}.hd h1{font-size:16px;margin-bottom:2px}.hd small{font-size:10px;opacity:.85}.nf{background:#fff8f0;border-left:4px solid #b45309;padding:10px 16px;margin:16px 24px;border-radius:4px;font-size:11px;color:#78350f;line-height:2}.ct{padding:8px 24px 24px}h3{color:#b45309;font-size:13px;margin:18px 0 4px;padding-bottom:3px;border-bottom:1.5px solid #e7d5be}p{margin:3px 0;font-size:12px}li{margin-left:22px;margin-bottom:2px;font-size:12px}table{width:100%;border-collapse:collapse;margin:10px 0;font-size:11px}th{background:#92400e;color:#fff;padding:6px 10px;text-align:left}td{padding:5px 10px;border-bottom:1px solid #f0e0cc}tr:nth-child(even) td{background:#fffaf4}.ft{text-align:center;font-size:10px;color:#aaa;margin-top:24px;padding:12px 0;border-top:1px solid #eee}.np{margin:16px 24px}.np button{background:#92400e;color:#fff;border:none;border-radius:8px;padding:10px 28px;font-size:14px;font-weight:700;cursor:pointer;margin-right:10px}.np .sc{background:#fff;color:#92400e;border:2px solid #92400e}@media print{.np{display:none!important}}</style></head><body>
+<div class="np"><button onclick="window.print()">Imprimir / Salvar PDF</button><button class="sc" onclick="window.close()">Fechar</button></div>
+<div class="hd"><h1>AnaliSEG - Análise Técnica</h1><small>NR-15 | NR-16 | GHS | ACGIH | eSocial</small></div>
+<div class="nf"><b>Produto:</b> ${title}<br><b>Responsável:</b> ${user}<br><b>Data:</b> ${date}</div>
+<div class="ct">${body}</div>
+<div class="ft">AnaliSEG | ${date}</div></body></html>`;
+}
+
+/* ====== COMPONENTES ====== */
+function UsoFields({uso,setUso}){
+  const u=(k,v)=>setUso(p=>({...p,[k]:v}));
+  const lb={display:"block",fontSize:12,fontWeight:600,color:"#78350f",marginBottom:3};
+  return(
+    <div style={{background:"#fff8f0",borderRadius:10,padding:14,border:"1.5px solid #e7d5be",marginTop:8}}>
+      <div style={{fontSize:12,fontWeight:700,color:"#78350f",marginBottom:10}}>⚙️ Uso na atividade</div>
+      <div style={{marginBottom:10}}><label style={lb}>Descrição da atividade</label>
+        <textarea rows={2} value={uso.atividade} onChange={e=>u("atividade",e.target.value)} placeholder="Ex: Diluição em tanque aberto..." style={{...sty(),resize:"vertical"}}/></div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+        <div><label style={lb}>Frequência</label><select value={uso.frequencia} onChange={e=>u("frequencia",e.target.value)} style={sty()}><option value="">Selecione...</option>{["Diária","Semanal","Quinzenal","Mensal","Esporádica"].map(o=><option key={o}>{o}</option>)}</select></div>
+        <div><label style={lb}>Duração</label><select value={uso.duracao} onChange={e=>u("duracao",e.target.value)} style={sty()}><option value="">Selecione...</option>{["< 30 min","30min-2h","2h-4h","4h-6h","> 6h"].map(o=><option key={o}>{o}</option>)}</select></div>
+      </div>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:10}}>
+        <div><label style={lb}>Ventilação</label><select value={uso.ventilacao} onChange={e=>u("ventilacao",e.target.value)} style={sty()}><option value="">Selecione...</option>{["Aberto","Natural","Exaustão local","Ar condicionado","Sem ventilação"].map(o=><option key={o}>{o}</option>)}</select></div>
+        <div><label style={lb}>Geração no ar</label><select value={uso.geracao} onChange={e=>u("geracao",e.target.value)} style={sty()}><option value="">Selecione...</option>{["Poeira","Névoa","Vapor","Gás","Não gera"].map(o=><option key={o}>{o}</option>)}</select></div>
+      </div>
+      <div><label style={lb}>EPIs</label><input value={uso.epi} onChange={e=>u("epi",e.target.value)} placeholder="Ex: Luvas nitrílicas, PFF2..." style={sty()}/></div>
+    </div>);
+}
+
+function Txt({text}){
+  if(!text)return null;
+  const lines=text.split("\n"),els=[];let tblRows=[];
+  const flush=()=>{if(tblRows.length>0){els.push(<div key={"t"+els.length} style={{overflowX:"auto",margin:"10px 0"}}><table style={{width:"100%",borderCollapse:"collapse"}}><tbody>{tblRows}</tbody></table></div>);tblRows=[];}};
+  lines.forEach((line,i)=>{
+    if(/^\|/.test(line)){if(/^[\|\s\-:]+$/.test(line))return;const cells=line.split("|").filter(c=>c.trim());const nxt=lines[i+1]||"";const isH=/^[\|\s\-:]+$/.test(nxt);
+      tblRows.push(<tr key={"r"+i}>{cells.map((c,j)=>isH?<th key={j} style={{padding:"5px 9px",background:D,color:"#fff",textAlign:"left",fontSize:11}}>{c.trim()}</th>:<td key={j} style={{padding:"4px 9px",borderBottom:"1px solid #f0e0cc",fontSize:12}}>{c.replace(/\*\*/g,"").trim()}</td>)}</tr>);return;}
+    flush();
+    if(/^#{1,3}\s/.test(line)||/^\*\*\d+[\.\s]/.test(line))els.push(<h3 key={i} style={{color:P,marginTop:16,marginBottom:3,fontSize:14,fontWeight:700}}>{line.replace(/^#+\s|\*\*/g,"")}</h3>);
+    else if(/^\*\*(.+)\*\*$/.test(line))els.push(<p key={i} style={{fontWeight:700,margin:"4px 0",fontSize:13}}>{line.replace(/\*\*/g,"")}</p>);
+    else if(/^[•\-\*]\s/.test(line))els.push(<li key={i} style={{marginLeft:20,marginBottom:2,fontSize:13}}>{line.replace(/^[•\-\*]\s/,"").replace(/\*\*/g,"")}</li>);
+    else if(!line.trim())els.push(<br key={i}/>);
+    else els.push(<p key={i} style={{margin:"2px 0",fontSize:13,lineHeight:1.6}} dangerouslySetInnerHTML={{__html:line.replace(/\*\*(.+?)\*\*/g,"<strong>$1</strong>")}}/>);
+  });flush();return <div>{els}</div>;
+}
+
+/* ====== APP ====== */
+function App(){
+  const [page,setPage]=useState("welcome");
+  const [tab,setTab]=useState("nova");
+  const [mode,setMode]=useState("pdf");
+  const [pdf64,setPdf64]=useState(null);
+  const [pdfName,setPdfName]=useState("");
+  const [userName,setUserName]=useState("");
+  const [wName,setWName]=useState("");
+  const [wErr,setWErr]=useState(false);
+  const [form,setForm]=useState({});
+  const [uso,setUso]=useState({atividade:"",frequencia:"",duracao:"",ventilacao:"",geracao:"",epi:""});
+  const [result,setResult]=useState("");
+  const [loading,setLoading]=useState(false);
+  const [err,setErr]=useState("");
+  const [step,setStep]=useState("form");
+  const [drag,setDrag]=useState(false);
+  const [history,setHistory]=useState([]);
+  const [loadingH,setLoadingH]=useState(false);
+  const [viewItem,setViewItem]=useState(null);
+  const [adminPw,setAdminPw]=useState("");
+  const [adminErr,setAdminErr]=useState("");
+  const [srch,setSrch]=useState("");
+  const [stats,setStats]=useState(null);
+  const [confirmDel,setConfirmDel]=useState(null);
+  const [pdfView,setPdfView]=useState(null);
+  const [saveStatus,setSaveStatus]=useState(null);
+  const [toast,setToast]=useState(null);
+  const fileRef=useRef();
+
+  const fields=[
+    {k:"produto",l:"Nome do Produto",p:"Ex: Ácido Sulfúrico"},
+    {k:"quimico",l:"Nome Químico",p:"Ex: Ácido sulfúrico"},
+    {k:"cas",l:"Número CAS",p:"Ex: 7664-93-9"},
+    {k:"formula",l:"Fórmula Química",p:"Ex: H₂SO₄"},
+    {k:"forma",l:"Forma Física",p:"Ex: Líquido, névoa"},
+    {k:"concentracao",l:"Concentração",p:"Ex: 98%"},
+  ];
+
+  useEffect(()=>{if(tab==="hist")loadHist();},[tab]);
+  useEffect(()=>{if(page==="admin")loadHist();},[page]);
+
+  const showToast=(msg,type)=>{setToast({msg,type:type||"success"});setTimeout(()=>setToast(null),4500);};
+  const enterApp=()=>{if(!wName.trim()){setWErr(true);return;}setUserName(wName.trim());setPage("main");};
+
+  const loadHist=async()=>{
+    setLoadingH(true);
+    try{
+      const data=await loadFromSheets();
+      if(Array.isArray(data)&&data.length>0){
+        const v=data.filter(r=>r.id&&r.titulo).sort((a,b)=>String(b.id).localeCompare(String(a.id))).slice(0,50)
+          .map(r=>({id:r.id,title:r.titulo,user:r.usuario,date:r.data,source:r.fonte,result:r.resultado}));
+        setHistory(v);
+        const u=[...new Set(v.map(i=>i.user))];
+        const p=v.filter(i=>(i.source||"").startsWith("PDF")).length;
+        setStats({total:v.length,users:u.length,pdfs:p,manual:v.length-p,userList:u});
+      } else {setHistory([]);setStats({total:0,users:0,pdfs:0,manual:0,userList:[]});}
+    }catch(e){setHistory([]);setStats(null);showToast("Erro ao carregar: "+e.message,"error");}
+    setLoadingH(false);
+  };
+
+  const saveNow=async(pl)=>{
+    const payload=pl;
+    if(!payload){showToast("Nenhum dado","warn");return;}
+    setSaveStatus("saving");
+    try{
+      await saveToSheets(payload);
+      setSaveStatus("saved");
+      showToast("Salvo no Google Sheets!");
+    }catch(e){
+      setSaveStatus("error");
+      showToast("Erro: "+e.message,"error");
+    }
+  };
+
+  const loadPdf=(file)=>{
+    if(!file||file.type!=="application/pdf"){setErr("PDF inválido.");return;}
+    if(file.size>10*1024*1024){setErr("Máx 10MB.");return;}
+    setErr("");setPdfName(file.name);
+    const r=new FileReader();r.onload=e=>setPdf64(e.target.result.split(",")[1]);r.readAsDataURL(file);
+  };
+
+  const analyze=async()=>{
+    setLoading(true);setErr("");setResult("");setStep("result");setSaveStatus(null);
+    try{
+      const usoTxt=`\nUSO:\n- Atividade:${uso.atividade||"N/I"}\n- Frequência:${uso.frequencia||"N/I"}\n- Duração:${uso.duracao||"N/I"}\n- Ventilação:${uso.ventilacao||"N/I"}\n- Geração:${uso.geracao||"N/I"}\n- EPIs:${uso.epi||"N/I"}`;
+      const msgs=mode==="pdf"&&pdf64
+        ?[{role:"user",content:[{type:"document",source:{type:"base64",media_type:"application/pdf",data:pdf64}},{type:"text",text:`Analise esta FDS/FISPQ completamente.${usoTxt}`}]}]
+        :[{role:"user",content:`Analise:\nProduto:${form.produto}\nQuímico:${form.quimico}\nCAS:${form.cas}\nFórmula:${form.formula}\nForma:${form.forma}\nConcentração:${form.concentracao}${usoTxt}`}];
+      
+      const headers={"Content-Type":"application/json"};
+      if(API_KEY) headers["x-api-key"]=API_KEY;
+      
+      const res=await fetch("https://api.anthropic.com/v1/messages",{method:"POST",headers,
+        body:JSON.stringify({model:"claude-sonnet-4-20250514",max_tokens:4000,system:PROMPT,messages:msgs})});
+      const data=await res.json();
+      if(data.error) throw new Error(data.error.message);
+      const text=(data.content||[]).map(b=>b.text||"").join("");
+      if(!text) throw new Error("Resposta vazia.");
+      setResult(text);
+      const titulo=mode==="pdf"?pdfName.replace(/\.pdf$/i,""):form.produto;
+      const pl={id:String(Date.now()),titulo,usuario:userName||"Anônimo",data:new Date().toLocaleString("pt-BR"),fonte:mode==="pdf"?`PDF: ${pdfName}`:"Manual",resultado:text};
+      // AUTO-SAVE silencioso
+      await saveNow(pl);
+    }catch(e){setErr("Erro: "+e.message);}
+    setLoading(false);
+  };
+
+  const canGo=mode==="pdf"?!!pdf64:fields.every(f=>form[f.k]?.trim());
+  const reset=()=>{setStep("form");setResult("");setErr("");setPdf64(null);setPdfName("");setSaveStatus(null);setUso({atividade:"",frequencia:"",duracao:"",ventilacao:"",geracao:"",epi:""});};
+  const openPdfView=(item)=>{
+    const title=item?.title||(mode==="pdf"?pdfName.replace(/\.pdf$/i,""):form.produto)||"Análise";
+    const user=item?.user||userName||"Anônimo";
+    const date=item?.date||new Date().toLocaleString("pt-BR");
+    const text=item?.result||result;
+    setPdfView({title,user,date,text});
+  };
+  const downloadPDF=()=>{
+    if(!pdfView)return;
+    const html=makePdfHtml(pdfView.title,pdfView.user,pdfView.date,pdfView.text);
+    const blob=new Blob([html],{type:"text/html;charset=utf-8"});
+    const url=URL.createObjectURL(blob);
+    const a=document.createElement("a");a.href=url;a.download=`AnaliSEG_${pdfView.title.replace(/[^a-zA-Z0-9]/g,"_").substring(0,30)}.html`;
+    document.body.appendChild(a);a.click();document.body.removeChild(a);
+    showToast("Baixado! Abra e use Ctrl+P → Salvar como PDF");
+  };
+  const delOne=async(id)=>{await deleteFromSheets(id);setHistory(h=>h.filter(i=>String(i.id)!==String(id)));if(viewItem&&String(viewItem.id)===String(id))setViewItem(null);setConfirmDel(null);showToast("Excluído!");};
+  const delAll=async()=>{await deleteAllFromSheets();setHistory([]);setConfirmDel(null);showToast("Tudo excluído!");};
+
+  const card={background:"#fff",borderRadius:12,padding:18,boxShadow:"0 2px 12px #0001"};
+  const tc={success:{bg:"#f0fdf4",bd:"#86efac",c:"#15803d"},error:{bg:"#fef2f2",bd:"#fca5a5",c:"#b91c1c"},warn:{bg:"#fffbeb",bd:"#fcd34d",c:"#92400e"}};
+  const ToastEl=toast?<div style={{position:"fixed",top:16,left:"50%",transform:"translateX(-50%)",zIndex:200,background:(tc[toast.type]||tc.success).bg,border:`1.5px solid ${(tc[toast.type]||tc.success).bd}`,color:(tc[toast.type]||tc.success).c,padding:"10px 20px",borderRadius:10,fontSize:13,fontWeight:600,boxShadow:"0 4px 20px #0002",maxWidth:420,textAlign:"center"}}>{toast.type==="success"?"✅ ":toast.type==="error"?"❌ ":"⚠️ "}{toast.msg}</div>:null;
+
+  // WELCOME
+  if(page==="welcome") return(
+    <div style={{fontFamily:"system-ui",minHeight:"100vh",background:`linear-gradient(135deg,${D},${P})`,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      {ToastEl}
+      <div style={{background:"#fff",borderRadius:20,padding:36,width:"100%",maxWidth:360,boxShadow:"0 8px 40px #0003",textAlign:"center"}}>
+        <div style={{fontSize:48,marginBottom:8}}>⚗️</div>
+        <div style={{fontSize:22,fontWeight:800,color:D,marginBottom:4}}>AnaliSEG</div>
+        <div style={{fontSize:12,color:"#a0856a",marginBottom:24}}>NR-15 · NR-16 · GHS · ACGIH · eSocial</div>
+        <label style={{display:"block",fontSize:12,fontWeight:600,color:"#78350f",marginBottom:5,textAlign:"left"}}>Nome completo *</label>
+        <input autoFocus value={wName} onChange={e=>{setWName(e.target.value);setWErr(false);}} onKeyDown={e=>{if(e.key==="Enter")enterApp();}}
+          placeholder="Ex: Carlos Silva" style={{width:"100%",padding:"11px 14px",borderRadius:9,border:`2px solid ${wErr?"#b91c1c":P}`,fontSize:14,boxSizing:"border-box",outline:"none",marginBottom:4}}/>
+        {wErr&&<div style={{color:"#b91c1c",fontSize:11,textAlign:"left"}}>⚠️ Informe seu nome.</div>}
+        <button onClick={enterApp} style={{width:"100%",padding:13,borderRadius:10,border:"none",marginTop:10,background:`linear-gradient(135deg,${D},${P})`,color:"#fff",fontSize:15,fontWeight:700,cursor:"pointer"}}>Entrar →</button>
+      </div>
+    </div>);
+
+  // PDF VIEW
+  if(pdfView) return(
+    <div style={{fontFamily:"Arial,sans-serif",background:"#f5f5f5",minHeight:"100vh"}}>
+      {ToastEl}
+      <div style={{background:D,padding:"10px 20px",display:"flex",justifyContent:"space-between",alignItems:"center",position:"sticky",top:0,zIndex:10}}>
+        <span style={{color:"#fff",fontWeight:700,fontSize:13}}>📄 Relatório</span>
+        <div style={{display:"flex",gap:8}}>
+          <button onClick={downloadPDF} style={{background:"#fff",color:D,border:"none",borderRadius:6,padding:"7px 16px",fontSize:13,cursor:"pointer",fontWeight:700}}>📥 Baixar</button>
+          <button onClick={()=>setPdfView(null)} style={{background:"rgba(255,255,255,0.2)",color:"#fff",border:"1px solid rgba(255,255,255,0.4)",borderRadius:6,padding:"7px 12px",fontSize:12,cursor:"pointer"}}>✕</button>
+        </div>
+      </div>
+      <div style={{maxWidth:820,margin:"0 auto",background:"#fff",boxShadow:"0 0 20px #0002",minHeight:"100vh"}}>
+        <div style={{background:D,color:"#fff",padding:"20px 28px"}}><div style={{fontSize:18,fontWeight:800}}>⚗️ AnaliSEG</div></div>
+        <div style={{padding:"16px 28px 32px"}}>
+          <div style={{background:"#fff8f0",borderLeft:`4px solid ${P}`,padding:"10px 14px",marginBottom:18,borderRadius:4,fontSize:12,color:"#78350f",lineHeight:1.9}}>
+            <strong>Produto:</strong> {pdfView.title}<br/><strong>Responsável:</strong> {pdfView.user}<br/><strong>Data:</strong> {pdfView.date}</div>
+          <Txt text={pdfView.text}/>
+        </div>
+      </div>
+    </div>);
+
+  // ADMIN LOGIN
+  if(page==="admin-login") return(
+    <div style={{fontFamily:"system-ui",minHeight:"100vh",background:"#1e1b4b",display:"flex",alignItems:"center",justifyContent:"center",padding:16}}>
+      <div style={{background:"#2e2a5e",borderRadius:16,padding:30,width:"100%",maxWidth:320,border:"1px solid #3730a3",textAlign:"center"}}>
+        <div style={{fontSize:36,marginBottom:12}}>🔐</div>
+        <input type="password" value={adminPw} onChange={e=>{setAdminPw(e.target.value);setAdminErr("");}}
+          onKeyDown={e=>{if(e.key==="Enter"){adminPw===ADMIN_PASS?setPage("admin"):setAdminErr("Incorreta");}}}
+          placeholder="Senha..." style={{width:"100%",padding:"10px 12px",borderRadius:8,border:`1.5px solid ${adminErr?"#f87171":"#3730a3"}`,fontSize:13,background:"#1e1b4b",color:"#e0e7ff",boxSizing:"border-box"}}/>
+        {adminErr&&<div style={{color:"#f87171",fontSize:12,marginTop:5}}>{adminErr}</div>}
+        <button onClick={()=>adminPw===ADMIN_PASS?setPage("admin"):setAdminErr("Incorreta")} style={{width:"100%",padding:11,borderRadius:9,border:"none",marginTop:12,background:"#7c3aed",color:"#fff",fontSize:14,fontWeight:700,cursor:"pointer"}}>Entrar</button>
+        <button onClick={()=>{setPage("main");setAdminPw("");}} style={{width:"100%",padding:8,border:"1px solid #3730a3",marginTop:7,background:"none",color:"#a5b4fc",fontSize:12,cursor:"pointer",borderRadius:9}}>← Voltar</button>
+      </div>
+    </div>);
+
+  // ADMIN
+  if(page==="admin"){
+    const fil=srch?history.filter(i=>(i.title||"").toLowerCase().includes(srch.toLowerCase())||(i.user||"").toLowerCase().includes(srch.toLowerCase())):history;
+    return(<div style={{fontFamily:"system-ui",minHeight:"100vh",background:"#1e1b4b",padding:16}}>
+      {ToastEl}
+      {confirmDel&&<div style={{position:"fixed",inset:0,background:"#000a",zIndex:100,display:"flex",alignItems:"center",justifyContent:"center",padding:16}}><div style={{background:"#2e2a5e",borderRadius:14,padding:24,maxWidth:290,width:"100%",border:"1px solid #3730a3",textAlign:"center"}}><div style={{fontSize:28,marginBottom:12}}>⚠️</div><div style={{display:"flex",gap:8}}><button onClick={()=>setConfirmDel(null)} style={{flex:1,padding:9,borderRadius:8,border:"1px solid #3730a3",background:"none",color:"#a5b4fc",cursor:"pointer"}}>Cancelar</button><button onClick={()=>confirmDel==="ALL"?delAll():delOne(confirmDel)} style={{flex:1,padding:9,borderRadius:8,border:"none",background:"#dc2626",color:"#fff",fontWeight:700,cursor:"pointer"}}>Excluir</button></div></div></div>}
+      {viewItem&&<div style={{position:"fixed",inset:0,background:"#000b",zIndex:90,overflowY:"auto",padding:16}} onClick={e=>{if(e.target===e.currentTarget)setViewItem(null);}}><div style={{background:"#fff",borderRadius:12,padding:18,maxWidth:700,margin:"0 auto"}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:11}}><div style={{fontWeight:700,color:"#78350f"}}>{viewItem.title}</div><div style={{display:"flex",gap:6}}><button onClick={()=>openPdfView(viewItem)} style={{background:D,border:"none",color:"#fff",borderRadius:7,padding:"5px 10px",fontSize:11,cursor:"pointer",fontWeight:700}}>📄</button><button onClick={()=>setConfirmDel(viewItem.id)} style={{background:"#fef2f2",border:"1px solid #fca5a5",color:"#b91c1c",borderRadius:7,padding:"5px 10px",fontSize:11,cursor:"pointer"}}>🗑</button><button onClick={()=>setViewItem(null)} style={{background:"#f3f4f6",border:"1px solid #d1d5db",borderRadius:7,padding:"5px 10px",fontSize:11,cursor:"pointer"}}>✕</button></div></div><Txt text={viewItem.result}/></div></div>}
+      <div style={{background:"linear-gradient(135deg,#4f46e5,#7c3aed)",borderRadius:12,padding:"13px 18px",marginBottom:14,display:"flex",justifyContent:"space-between",alignItems:"center"}}><div style={{fontSize:17,fontWeight:800,color:"#fff"}}>🛡️ Admin</div><button onClick={()=>setPage("main")} style={{background:"rgba(255,255,255,0.15)",border:"1px solid rgba(255,255,255,0.3)",color:"#fff",borderRadius:8,padding:"6px 12px",fontSize:12,cursor:"pointer"}}>← Sair</button></div>
+      {stats&&<div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:10,marginBottom:13}}>{[{l:"Total",v:stats.total,i:"📋"},{l:"Usuários",v:stats.users,i:"👥"},{l:"PDF",v:stats.pdfs,i:"📄"},{l:"Manual",v:stats.manual,i:"✏️"}].map(st=>(<div key={st.l} style={{background:"#2e2a5e",borderRadius:10,padding:"11px 13px",border:"1px solid #3730a3"}}><div style={{fontSize:18}}>{st.i}</div><div style={{fontSize:22,fontWeight:800,color:"#818cf8",marginTop:3}}>{st.v}</div><div style={{fontSize:11,color:"#a5b4fc"}}>{st.l}</div></div>))}</div>}
+      <div style={{background:"#2e2a5e",borderRadius:12,padding:15,border:"1px solid #3730a3"}}>
+        <div style={{display:"flex",gap:8,marginBottom:12}}><input value={srch} onChange={e=>setSrch(e.target.value)} placeholder="🔍 Buscar..." style={{flex:1,padding:"8px 11px",borderRadius:8,border:"1.5px solid #3730a3",fontSize:13,background:"#1e1b4b",color:"#e0e7ff",outline:"none"}}/><button onClick={loadHist} style={{padding:"8px 11px",borderRadius:8,border:"1px solid #3730a3",background:"none",color:"#818cf8",cursor:"pointer"}}>↻</button></div>
+        {loadingH&&<div style={{textAlign:"center",padding:24,color:"#a5b4fc"}}>Carregando...</div>}
+        {!loadingH&&fil.length===0&&<div style={{textAlign:"center",padding:26,color:"#a5b4fc"}}>📭</div>}
+        {!loadingH&&fil.map(item=>(<div key={item.id} style={{border:"1px solid #3730a3",borderRadius:10,padding:"10px 13px",marginBottom:8,background:"#1e1b4b"}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><div style={{flex:1,minWidth:0}} onClick={()=>setViewItem(item)}><div style={{fontWeight:700,fontSize:13,color:"#e0e7ff",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap",cursor:"pointer"}}>{item.title}</div><div style={{fontSize:11,color:"#a5b4fc",marginTop:2}}>{item.user} · {item.date}</div></div><div style={{display:"flex",gap:5,marginLeft:8}}><button onClick={()=>openPdfView(item)} style={{background:D,border:"none",color:"#fff",borderRadius:6,padding:"4px 8px",fontSize:11,cursor:"pointer",fontWeight:700}}>📄</button><button onClick={()=>setConfirmDel(item.id)} style={{background:"#fef2f2",border:"1px solid #fca5a5",color:"#b91c1c",borderRadius:6,padding:"4px 7px",fontSize:11,cursor:"pointer"}}>🗑</button></div></div></div>))}
+      </div>
+    </div>);
+  }
+
+  // MAIN
+  return(
+    <div style={{fontFamily:"system-ui",minHeight:"100vh",background:BG,padding:16}}>
+      {ToastEl}
+      <div style={{background:`linear-gradient(135deg,${D},${P})`,borderRadius:12,padding:"13px 18px",marginBottom:14,color:"#fff",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+        <div><div style={{fontSize:19,fontWeight:800}}>⚗️ AnaliSEG</div><div style={{fontSize:11,opacity:.85}}>NR-15 · NR-16 · GHS · ACGIH · eSocial</div></div>
+        <div style={{display:"flex",alignItems:"center",gap:8}}>
+          <div style={{background:"rgba(255,255,255,0.15)",borderRadius:20,padding:"5px 12px",border:"1px solid rgba(255,255,255,0.25)",fontSize:12,fontWeight:600}}>{userName}</div>
+          <button onClick={()=>{setPage("admin-login");setAdminPw("");}} style={{background:"rgba(255,255,255,0.15)",border:"1px solid rgba(255,255,255,0.3)",color:"#fff",borderRadius:8,padding:"6px 10px",fontSize:11,cursor:"pointer"}}>🔐</button>
+        </div>
+      </div>
+      <div style={{display:"flex",gap:6,marginBottom:14}}>
+        {[{id:"nova",l:"🔍 Nova Análise"},{id:"hist",l:"🕐 Histórico"}].map(t=>(<button key={t.id} onClick={()=>{setTab(t.id);if(t.id==="nova")setStep("form");}} style={{flex:1,padding:"9px 6px",borderRadius:8,border:`2px solid ${tab===t.id?P:"#e7d5be"}`,background:tab===t.id?"#fff8f0":"#fff",color:tab===t.id?P:"#888",fontWeight:tab===t.id?700:400,fontSize:13,cursor:"pointer"}}>{t.l}</button>))}
+      </div>
+      {tab==="nova"&&step==="form"&&<div style={card}>
+        <div style={{display:"flex",gap:8,marginBottom:14}}>
+          {[{id:"pdf",l:"📄 PDF"},{id:"manual",l:"✏️ Manual"}].map(t=>(<button key={t.id} onClick={()=>{setMode(t.id);setErr("");}} style={{flex:1,padding:"8px 6px",borderRadius:8,border:`2px solid ${mode===t.id?P:"#e7d5be"}`,background:mode===t.id?"#fff8f0":"#fff",color:mode===t.id?P:"#888",fontWeight:mode===t.id?700:400,fontSize:12,cursor:"pointer"}}>{t.l}</button>))}
+        </div>
+        {mode==="pdf"&&<><div onDragOver={e=>{e.preventDefault();setDrag(true);}} onDragLeave={()=>setDrag(false)} onDrop={e=>{e.preventDefault();setDrag(false);loadPdf(e.dataTransfer.files[0]);}} onClick={()=>fileRef.current.click()} style={{border:`2px dashed ${pdf64?"#15803d":"#e7d5be"}`,borderRadius:10,padding:"26px 16px",textAlign:"center",cursor:"pointer",background:pdf64?"#f0fdf4":"#fffaf4",marginBottom:13}}>
+          <input ref={fileRef} type="file" accept=".pdf" style={{display:"none"}} onChange={e=>loadPdf(e.target.files[0])}/>
+          {pdf64?<><div style={{fontSize:26}}>✅</div><div style={{fontWeight:700,color:"#15803d",fontSize:13}}>{pdfName}</div></>:<><div style={{fontSize:30,marginBottom:7}}>📄</div><div style={{fontWeight:700,color:P}}>Arraste o PDF aqui</div></>}
+        </div><UsoFields uso={uso} setUso={setUso}/></>}
+        {mode==="manual"&&<>{fields.map(f=>(<div key={f.k} style={{marginBottom:11}}><label style={{display:"block",fontSize:12,fontWeight:600,color:"#78350f",marginBottom:3}}>{f.l}</label><input value={form[f.k]||""} onChange={e=>setForm(p=>({...p,[f.k]:e.target.value}))} placeholder={f.p} style={sty()}/></div>))}<UsoFields uso={uso} setUso={setUso}/></>}
+        {err&&<div style={{background:"#fef2f2",border:"1px solid #fca5a5",borderRadius:8,padding:10,color:"#b91c1c",fontSize:12,marginTop:10}}>⚠️ {err}</div>}
+        <button onClick={analyze} disabled={!canGo} style={{width:"100%",padding:12,borderRadius:10,border:"none",marginTop:14,background:canGo?`linear-gradient(135deg,${D},${P})`:"#d4c4b0",color:"#fff",fontSize:14,fontWeight:700,cursor:canGo?"pointer":"not-allowed"}}>{canGo?"🔍 Gerar Análise Completa":"Preencha os dados"}</button>
+      </div>}
+      {tab==="nova"&&step==="result"&&<div>
+        <button onClick={reset} style={{background:"none",border:`1.5px solid ${P}`,color:P,borderRadius:8,padding:"7px 14px",fontSize:13,cursor:"pointer",marginBottom:13,fontWeight:600}}>← Nova</button>
+        <div style={card}>
+          {loading&&<div style={{textAlign:"center",padding:44}}><div style={{fontSize:34,marginBottom:10}}>⚗️</div><div style={{color:P,fontWeight:700}}>Analisando...</div><div style={{marginTop:18,display:"flex",gap:6,justifyContent:"center"}}>{[0,1,2].map(i=>(<div key={i} style={{width:8,height:8,borderRadius:"50%",background:P,animation:`pulse 1.2s ${i*.4}s infinite`,opacity:.7}}/>))}</div></div>}
+          {err&&!loading&&<div style={{background:"#fef2f2",border:"1px solid #fca5a5",borderRadius:8,padding:12,color:"#b91c1c",fontSize:13}}>⚠️ {err}<button onClick={analyze} style={{display:"block",marginTop:8,background:"#b91c1c",color:"#fff",border:"none",borderRadius:6,padding:"6px 14px",fontSize:12,cursor:"pointer",fontWeight:600}}>🔄 Tentar</button></div>}
+          {result&&<div>
+            <div style={{marginBottom:12,padding:"12px 14px",background:"#fff8f0",borderRadius:10,borderLeft:`4px solid ${P}`}}>
+              <div style={{fontWeight:700,fontSize:14,color:"#78350f",marginBottom:8}}>📋 {mode==="pdf"?pdfName:form.produto}</div>
+              <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                <button onClick={()=>openPdfView(null)} style={{background:D,border:"none",color:"#fff",borderRadius:8,padding:"9px 18px",fontSize:13,cursor:"pointer",fontWeight:700}}>📄 Ver / Baixar PDF</button>
+              </div>
+              {saveStatus==="saving"&&<div style={{fontSize:12,color:"#92400e",marginTop:8}}>⏳ Salvando no Google Sheets...</div>}
+              {saveStatus==="saved"&&<div style={{fontSize:12,color:"#15803d",marginTop:8,padding:"6px 10px",background:"#f0fdf4",borderRadius:6}}>✅ Salvo automaticamente no Google Sheets!</div>}
+              {saveStatus==="error"&&<div style={{fontSize:12,color:"#b91c1c",marginTop:8}}>❌ Erro ao salvar.</div>}
+            </div>
+            <Txt text={result}/>
+          </div>}
+        </div>
+      </div>}
+      {tab==="hist"&&<div style={card}>
+        <div style={{display:"flex",justifyContent:"space-between",marginBottom:11}}><div style={{fontWeight:700,fontSize:14,color:"#78350f"}}>🕐 Histórico</div><button onClick={loadHist} style={{background:"#fff8f0",border:"1.5px solid #e7d5be",color:P,borderRadius:7,padding:"5px 10px",fontSize:12,cursor:"pointer",fontWeight:600}}>↻</button></div>
+        {loadingH&&<div style={{textAlign:"center",padding:28,color:P}}>Carregando...</div>}
+        {!loadingH&&history.length===0&&<div style={{textAlign:"center",padding:28,color:"#a0856a"}}>📭 Nenhuma análise.</div>}
+        {!loadingH&&history.map(item=>(<div key={item.id} onClick={()=>setViewItem(item)} style={{border:"1.5px solid #e7d5be",borderRadius:10,padding:"11px 13px",marginBottom:9,cursor:"pointer"}}><div style={{display:"flex",justifyContent:"space-between",alignItems:"center"}}><div style={{flex:1,minWidth:0}}><div style={{fontWeight:700,fontSize:13,color:"#78350f",overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{item.title}</div><div style={{fontSize:11,color:"#a0856a",marginTop:2}}>{item.user} · {item.date}</div></div><span style={{fontSize:11,color:P,fontWeight:600,padding:"3px 8px",background:"#fff8f0",borderRadius:6,border:"1px solid #e7d5be",marginLeft:8}}>Ver →</span></div></div>))}
+        {viewItem&&<div style={{position:"fixed",inset:0,background:"#000b",zIndex:90,overflowY:"auto",padding:16}} onClick={e=>{if(e.target===e.currentTarget)setViewItem(null);}}><div style={{background:"#fff",borderRadius:12,padding:18,maxWidth:700,margin:"0 auto"}}><div style={{display:"flex",justifyContent:"space-between",marginBottom:11}}><div style={{fontWeight:700,fontSize:14,color:"#78350f"}}>{viewItem.title}<div style={{fontSize:11,color:"#a0856a",fontWeight:400,marginTop:2}}>{viewItem.user} · {viewItem.date}</div></div><div style={{display:"flex",gap:6}}><button onClick={()=>openPdfView(viewItem)} style={{background:D,border:"none",color:"#fff",borderRadius:7,padding:"5px 10px",fontSize:11,cursor:"pointer",fontWeight:700}}>📄</button><button onClick={()=>setViewItem(null)} style={{background:"#f3f4f6",border:"1px solid #d1d5db",borderRadius:7,padding:"5px 10px",fontSize:11,cursor:"pointer"}}>✕</button></div></div><Txt text={viewItem.result}/></div></div>}
+      </div>}
+      <style>{`@keyframes pulse{0%,100%{transform:scale(1);opacity:.7}50%{transform:scale(1.4);opacity:1}}`}</style>
+    </div>
+  );
+}
+
+ReactDOM.render(<App/>,document.getElementById("root"));
+</script>
+</body>
+</html>
